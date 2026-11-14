@@ -5,7 +5,7 @@ const CSS = await Bun.file(
   new URL("./public/style.css", import.meta.url),
 ).text();
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { randomBytes, createHash } from "node:crypto";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const dir =
@@ -16,6 +16,22 @@ let db: Database | null = null;
 if (dir) {
   mkdirSync(dir, { recursive: true });
   db = new Database(dir + "/attendance.sqlite", { create: true });
+  // Preserve a consistent pre-migration snapshot on the existing Railway volume.
+  const snapshot = dir + "/attendance-before-github-32d6a65.sqlite";
+  if (
+    Bun.env.RAILWAY_VOLUME_MOUNT_PATH &&
+    !existsSync(snapshot) &&
+    db
+      .query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='users'",
+      )
+      .get()
+  ) {
+    db.exec("VACUUM INTO '" + snapshot.replaceAll("'", "''") + "'");
+    console.info(
+      "Pre-migration attendance snapshot saved on the persistent volume.",
+    );
+  }
   db.exec(
     "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000",
   );
