@@ -166,7 +166,10 @@ export async function handle(req: Request) {
     );
   if (req.method === "POST") {
     const origin = req.headers.get("origin");
-    if (!origin || origin !== url.origin)
+    const publicOrigin = Bun.env.RAILWAY_PUBLIC_DOMAIN
+      ? "https://" + Bun.env.RAILWAY_PUBLIC_DOMAIN
+      : url.origin;
+    if (!origin || origin !== publicOrigin)
       return json({ error: "Invalid request origin." }, 403);
     const body = await req.text();
     if (new TextEncoder().encode(body).length > 8192)
@@ -315,7 +318,12 @@ export async function handle(req: Request) {
       ).run(hash(token), expires, id);
       return json({
         ok: true,
-        activationUrl: url.origin + "/#activate=" + token,
+        activationUrl:
+          (Bun.env.RAILWAY_PUBLIC_DOMAIN
+            ? "https://" + Bun.env.RAILWAY_PUBLIC_DOMAIN
+            : url.origin) +
+          "/#activate=" +
+          token,
         expires: new Date(expires).toISOString(),
         message:
           "Activation link created. Share it privately with this employee.",

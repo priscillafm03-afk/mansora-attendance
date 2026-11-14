@@ -98,6 +98,21 @@ describe("authenticated attendance and team lifecycle", () => {
       (await request("/api/login", { email: "x".repeat(9000) })).status,
     ).toBe(413);
   });
+  test("accepts Railway HTTPS origins behind its HTTP proxy", async () => {
+    process.env.RAILWAY_PUBLIC_DOMAIN = "attendance.example.test";
+    try {
+      expect(
+        (
+          await request("/api/login", {}, undefined, {
+            origin: "https://attendance.example.test",
+          })
+        ).status,
+      ).toBe(401);
+      expect((await request("/api/login", {})).status).toBe(403);
+    } finally {
+      delete process.env.RAILWAY_PUBLIC_DOMAIN;
+    }
+  });
   test("validates real dates and bounded ranges", async () => {
     for (const range of [
       "from=2026-02-30&to=2026-03-01",
