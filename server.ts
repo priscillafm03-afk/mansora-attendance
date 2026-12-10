@@ -131,8 +131,13 @@ async function session(u: any) {
 // Administrator-only, read-only inventory for checking missing attendance.
 function storageStatus() {
   if (!dir) return { storageConfigured: false, files: [] };
-  const files = readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.(sqlite|db)$/.test(entry.name))
+  const entries = readdirSync(dir, { withFileTypes: true });
+  const directoryEntries = entries.map((entry) => {
+    const info = statSync(dir + "/" + entry.name);
+    return { name: entry.name, isFile: entry.isFile(), sizeBytes: info.size, modifiedAt: info.mtime.toISOString() };
+  });
+  const files = entries
+    .filter((entry) => entry.isFile() && /\.(sqlite3?|db)(\.(bak|backup))?$/.test(entry.name))
     .map((entry) => {
       const path = dir + "/" + entry.name;
       const file = { name: entry.name, sizeBytes: statSync(path).size };
@@ -154,7 +159,7 @@ function storageStatus() {
       } catch { return { ...file, error: "Could not read this database." }; }
       finally { source?.close(); }
     });
-  return { storageConfigured: true, files };
+  return { storageConfigured: true, directoryEntries, files };
 }
 function validDate(value: string) {
   return (
