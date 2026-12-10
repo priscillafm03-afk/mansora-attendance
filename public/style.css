@@ -1013,3 +1013,21 @@ select:focus-visible {
     flex-wrap: wrap;
   }
 }
+
+.team-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 20px 0;
+}
+.team-filter [aria-pressed="true"] {
+  background: var(--purple, #512a70);
+  color: white;
+}
+.badge.removed {
+  background: #eee9f1;
+  color: #574c60;
+}
+.team-item {
+  flex-wrap: wrap;
+}

@@ -7,7 +7,8 @@ The Mansora team attendance app, recovered from its original Railway deployment 
 - Daily exports contain the selected day's matching records. History exports use the selected date range and filters, across all table pages.
 - Search, attendance status filters, pagination, and completed-hours totals make the register easier to review.
 - Team counts and greetings use account data rather than fixed names and numbers.
-- Team leads can add employees and generate replacement activation links for pending accounts. Links expire after seven days and are used once; share them privately. The app does not send email.
+- Team leads can add employees, remove access and restore former employees. Removal revokes sessions and pending activation links while preserving attendance history. Restored pending accounts need a new invitation.
+- Team leads can generate replacement activation links for pending accounts. Links expire after seven days and are used once; share them privately. The app does not send email.
 - Date ranges validate real calendar dates and allow up to 366 elapsed days. Queries no longer silently discard records beyond 1,000 rows.
 - Client requests cancel when a date selection changes; stale results cannot overwrite the current register. Clock actions apply to the current workday, independently of the report date.
 - CSV values escape quotes and neutralize spreadsheet formula prefixes. Late arrival uses the precise 08:00:00 Ghana-time boundary.
@@ -47,6 +48,6 @@ See [DEPLOYMENT.md](DEPLOYMENT.md). The original live service uses a persistent 
 
 - One attendance record per employee per Ghana calendar day; an open overnight shift must be clocked out before another arrival.
 - Hours are elapsed shift time, including breaks. This is an attendance register, not payroll or a leave-management system.
-- Team management creates employee accounts and reissues pending activation links. Password resets for active users, employee removal, attendance corrections, audit trails, and automatic email delivery remain future work.
+- Team management creates employee accounts and reissues pending activation links. Password resets for active users, attendance corrections, audit trails, and automatic email delivery remain future work.
 - SQLite runs on a single persistent-volume service. Keep one replica. Configure Railway volume backups and test restoration separately.
 - The repository contains application code and the public brand logo only. Production attendance data, passwords, invitation settings, and deployment credentials must remain private.
