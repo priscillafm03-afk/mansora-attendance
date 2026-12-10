@@ -5,7 +5,7 @@ const CSS = await Bun.file(
   new URL("./public/style.css", import.meta.url),
 ).text();
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { randomBytes, createHash } from "node:crypto";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const dir =
@@ -127,6 +127,34 @@ async function session(u: any) {
       401,
     );
   return json({ ok: true }, 200, { "Set-Cookie": cookie(token) });
+}
+// Administrator-only, read-only inventory for checking missing attendance.
+function storageStatus() {
+  if (!dir) return { storageConfigured: false, files: [] };
+  const files = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(sqlite|db)$/.test(entry.name))
+    .map((entry) => {
+      const path = dir + "/" + entry.name;
+      const file = { name: entry.name, sizeBytes: statSync(path).size };
+      let source: Database | null = null;
+      try {
+        source = new Database(path, { readonly: true });
+        const tables = source.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
+        const tableNames = tables.map((table) => table.name);
+        const usersColumns = tableNames.includes("users") ? source.query("PRAGMA table_info(users)").all() as { name: string }[] : [];
+        const userFields = usersColumns.map((column) => column.name);
+        const accounts = ["id", "name", "email", "role", "password"].every((field) => userFields.includes(field))
+          ? source.query("SELECT id,name,email,role,password IS NOT NULL AS activated FROM users ORDER BY name").all() : [];
+        const attendanceColumns = tableNames.includes("attendance") ? source.query("PRAGMA table_info(attendance)").all() as { name: string }[] : [];
+        const attendanceFields = attendanceColumns.map((column) => column.name);
+        const attendance = ["employee_id", "date"].every((field) => attendanceFields.includes(field))
+          ? source.query("SELECT employee_id,COUNT(*) AS records,MIN(date) AS firstDate,MAX(date) AS lastDate FROM attendance GROUP BY employee_id").all() : [];
+        const attendanceCount = tableNames.includes("attendance") ? source.query("SELECT COUNT(*) AS count FROM attendance").get() : null;
+        return { ...file, tables: tableNames, userFields, accounts, attendanceFields, attendanceCount, attendance };
+      } catch { return { ...file, error: "Could not read this database." }; }
+      finally { source?.close(); }
+    });
+  return { storageConfigured: true, files };
 }
 function validDate(value: string) {
   return (
@@ -281,6 +309,10 @@ export async function handle(req: Request) {
     }
     const u = user(req);
     if (!u) return json({ error: "Please sign in." }, 401);
+    if (path === "/api/storage-status" && req.method === "GET") {
+      if (u.role !== "admin") return json({ error: "Administrator access required." }, 403);
+      return json(storageStatus());
+    }
     if (path === "/api/logout" && req.method === "POST") {
       const token = req.headers
         .get("cookie")

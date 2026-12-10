@@ -423,6 +423,20 @@ describe("authenticated attendance and team lifecycle", () => {
       ).status,
     ).toBe(200);
   });
+  test("storage inventory is administrator-only and never returns secrets", async () => {
+    expect((await request("/api/storage-status")).status).toBe(401);
+    expect((await request("/api/storage-status", undefined, employee)).status).toBe(403);
+    const result = await request("/api/storage-status", undefined, admin);
+    expect(result.status).toBe(200);
+    const inventory = await result.json();
+    const file = inventory.files.find((f: { name: string }) => f.name === "attendance.sqlite");
+    expect(file.attendanceCount.count).toBeGreaterThan(0);
+    expect(file.accounts.some((a: { activated: number }) => a.activated === 1)).toBe(true);
+    for (const account of file.accounts) {
+      expect(account).not.toHaveProperty("password");
+      expect(account).not.toHaveProperty("invite_hash");
+    }
+  });
   test("invalidates sessions on sign-out", async () => {
     expect((await request("/api/logout", {}, employee)).status).toBe(200);
     expect((await request("/api/attendance", undefined, employee)).status).toBe(
