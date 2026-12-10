@@ -241,6 +241,188 @@ describe("authenticated attendance and team lifecycle", () => {
       ).invite_hash,
     ).toBeNull();
   });
+  test("removal revokes access, preserves records and supports restoration", async () => {
+    const invitation = await (
+      await request(
+        "/api/team",
+        {
+          action: "invite",
+          name: "Leaving Employee",
+          email: "leaving@example.test",
+        },
+        admin,
+      )
+    ).json();
+    const token = new URL(invitation.activationUrl).hash.slice(
+      "#activate=".length,
+    );
+    const activated = await request("/api/activate", {
+      token,
+      password: "Test-password-only-123",
+    });
+    expect(activated.status).toBe(200);
+    const cookie = activated.headers.get("set-cookie")!.split(";")[0];
+    const person = db
+      .query("SELECT id FROM users WHERE email=?")
+      .get("leaving@example.test") as { id: string };
+    expect(
+      (await request("/api/attendance", { action: "in" }, cookie)).status,
+    ).toBe(200);
+    expect(
+      (await request("/api/team", { action: "deactivate", id: person.id }))
+        .status,
+    ).toBe(401);
+    expect(
+      (
+        await request(
+          "/api/team",
+          { action: "deactivate", id: person.id },
+          employee,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await request("/api/team", { action: "deactivate", id: "admin" }, admin))
+        .status,
+    ).toBe(404);
+    expect(
+      (await request("/api/team", { action: "restore", id: "missing" }, admin))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await request(
+          "/api/team",
+          { action: "deactivate", id: person.id },
+          admin,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await request("/api/attendance", undefined, cookie)).status).toBe(
+      401,
+    );
+    expect(
+      (await request("/api/attendance", { action: "out" }, cookie)).status,
+    ).toBe(401);
+    expect(
+      (
+        await request("/api/login", {
+          email: "leaving@example.test",
+          password: "Test-password-only-123",
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      db.query("SELECT * FROM sessions WHERE user_id=?").all(person.id),
+    ).toHaveLength(0);
+    const report = await (
+      await request("/api/attendance", undefined, admin)
+    ).json();
+    expect(
+      report.rows.some(
+        (r: { employee_id: string }) => r.employee_id === person.id,
+      ),
+    ).toBe(true);
+    expect(
+      report.staff.find((r: { id: string }) => r.id === person.id)
+        .deactivated_at,
+    ).toBeGreaterThan(0);
+    expect(
+      (
+        await request(
+          "/api/team",
+          { action: "restore", id: person.id },
+          employee,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await request("/api/team", { action: "restore", id: person.id }, admin))
+        .status,
+    ).toBe(200);
+    // Revoked sessions stay invalid after restoration.
+    expect((await request("/api/attendance", undefined, cookie)).status).toBe(
+      401,
+    );
+    const restoredCookie = await login("leaving@example.test");
+    expect(
+      (await request("/api/attendance", { action: "out" }, restoredCookie))
+        .status,
+    ).toBe(200);
+  });
+  test("removing pending employees revokes links even after restoration", async () => {
+    const invite = await (
+      await request(
+        "/api/team",
+        {
+          action: "invite",
+          name: "Pending Employee",
+          email: "pending@example.test",
+        },
+        admin,
+      )
+    ).json();
+    const person = db
+      .query("SELECT id FROM users WHERE email=?")
+      .get("pending@example.test") as { id: string };
+    const oldToken = new URL(invite.activationUrl).hash.slice(
+      "#activate=".length,
+    );
+    expect(
+      (
+        await request(
+          "/api/team",
+          { action: "deactivate", id: person.id },
+          admin,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(
+          "/api/team",
+          { action: "deactivate", id: person.id },
+          admin,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (await request("/api/team", { action: "reinvite", id: person.id }, admin))
+        .status,
+    ).toBe(409);
+    expect(
+      (
+        await request("/api/activate", {
+          token: oldToken,
+          password: "Test-password-only-123",
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await request("/api/team", { action: "restore", id: person.id }, admin))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await request("/api/activate", {
+          token: oldToken,
+          password: "Test-password-only-123",
+        })
+      ).status,
+    ).toBe(400);
+    const fresh = await (
+      await request("/api/team", { action: "reinvite", id: person.id }, admin)
+    ).json();
+    const token = new URL(fresh.activationUrl).hash.slice("#activate=".length);
+    expect(
+      (
+        await request("/api/activate", {
+          token,
+          password: "Test-password-only-123",
+        })
+      ).status,
+    ).toBe(200);
+  });
   test("invalidates sessions on sign-out", async () => {
     expect((await request("/api/logout", {}, employee)).status).toBe(200);
     expect((await request("/api/attendance", undefined, employee)).status).toBe(

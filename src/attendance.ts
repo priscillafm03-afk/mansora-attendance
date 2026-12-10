@@ -11,6 +11,7 @@ export interface Staff {
   name: string;
   email: string;
   active: number;
+  deactivated_at: number | null;
 }
 export interface Workspace {
   admin: boolean;

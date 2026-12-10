@@ -41,6 +41,13 @@ if (dir) {
   db.exec(
     "CREATE INDEX IF NOT EXISTS attendance_date_idx ON attendance(date); CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions(expires); CREATE INDEX IF NOT EXISTS users_invite_idx ON users(invite_hash)",
   );
+  if (
+    !(db.query("PRAGMA table_info(users)").all() as { name: string }[]).some(
+      (column) => column.name === "deactivated_at",
+    )
+  ) {
+    db.exec("ALTER TABLE users ADD COLUMN deactivated_at INTEGER");
+  }
   let seeds: any[] = [];
   try {
     seeds = JSON.parse(Bun.env.ACCOUNT_INVITATIONS || "[]");
@@ -84,7 +91,7 @@ function user(req: Request) {
   if (!token || !db) return null;
   return db
     .query(
-      "SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires>?",
+      "SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.deactivated_at IS NULL",
     )
     .get(hash(token), Date.now()) as any;
 }
@@ -104,9 +111,21 @@ function rate(req: Request, key: string) {
 async function session(u: any) {
   const token = randomBytes(32).toString("base64url");
   db!.query("DELETE FROM sessions WHERE expires<?").run(Date.now());
-  db!
-    .query("INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)")
-    .run(hash(token), u.id, Date.now() + 43200000);
+  const created = db!.transaction(() => {
+    const current = db!
+      .query("SELECT id FROM users WHERE id=? AND deactivated_at IS NULL")
+      .get(u.id);
+    if (!current) return false;
+    db!
+      .query("INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)")
+      .run(hash(token), u.id, Date.now() + 43200000);
+    return true;
+  })();
+  if (!created)
+    return json(
+      { error: "This account no longer has access. Contact your team lead." },
+      401,
+    );
   return json({ ok: true }, 200, { "Set-Cookie": cookie(token) });
 }
 function validDate(value: string) {
@@ -202,6 +221,7 @@ export async function handle(req: Request) {
       const pw = typeof b.password === "string" ? b.password : "";
       if (
         !u?.password ||
+        u.deactivated_at != null ||
         pw.length > 256 ||
         !(await Bun.password.verify(pw, u.password))
       )
@@ -234,7 +254,7 @@ export async function handle(req: Request) {
         return json({ error: "Invalid activation link." }, 400);
       const u = db
         .query(
-          "SELECT * FROM users WHERE invite_hash=? AND invite_expires>? AND password IS NULL",
+          "SELECT * FROM users WHERE invite_hash=? AND invite_expires>? AND password IS NULL AND deactivated_at IS NULL",
         )
         .get(hash(b.token), Date.now()) as any;
       if (!u)
@@ -252,7 +272,7 @@ export async function handle(req: Request) {
       });
       const result = db
         .query(
-          "UPDATE users SET password=?,invite_hash=NULL,invite_expires=NULL WHERE id=? AND password IS NULL AND invite_hash=?",
+          "UPDATE users SET password=?,invite_hash=NULL,invite_expires=NULL WHERE id=? AND password IS NULL AND invite_hash=? AND deactivated_at IS NULL",
         )
         .run(pw, u.id, hash(b.token));
       if (!result.changes)
@@ -279,6 +299,37 @@ export async function handle(req: Request) {
           403,
         );
       const b = (await req.json()) as any;
+      if (b.action === "deactivate" || b.action === "restore") {
+        const employee = db
+          .query(
+            "SELECT id,deactivated_at FROM users WHERE id=? AND role='employee'",
+          )
+          .get(String(b.id || "")) as any;
+        if (!employee) return json({ error: "Employee not found." }, 404);
+        if (b.action === "deactivate") {
+          db.transaction(() => {
+            db!
+              .query(
+                "UPDATE users SET deactivated_at=COALESCE(deactivated_at,?),invite_hash=NULL,invite_expires=NULL WHERE id=? AND role='employee'",
+              )
+              .run(Date.now(), employee.id);
+            db!.query("DELETE FROM sessions WHERE user_id=?").run(employee.id);
+          })();
+          return json({
+            ok: true,
+            message:
+              "Employee removed. Access is blocked and attendance history is preserved.",
+          });
+        }
+        db.query(
+          "UPDATE users SET deactivated_at=NULL WHERE id=? AND role='employee'",
+        ).run(employee.id);
+        return json({
+          ok: true,
+          message:
+            "Employee restored. Activated accounts can sign in again. Pending accounts need a new activation link.",
+        });
+      }
       if (b.action !== "invite" && b.action !== "reinvite")
         return json({ error: "Unknown team action." }, 400);
       let id: string;
@@ -293,9 +344,17 @@ export async function handle(req: Request) {
           !/^\S+@\S+\.\S+$/.test(email)
         )
           return json({ error: "Enter a name and valid email address." }, 400);
-        if (db.query("SELECT id FROM users WHERE email=?").get(email))
+        const existing = db
+          .query("SELECT id,deactivated_at FROM users WHERE email=?")
+          .get(email) as any;
+        if (existing)
           return json(
-            { error: "An account already uses this email address." },
+            {
+              error:
+                existing.deactivated_at != null
+                  ? "A former employee uses this email. Open Former employees and restore their account."
+                  : "An account already uses this email address.",
+            },
             409,
           );
         id = crypto.randomUUID();
@@ -304,9 +363,19 @@ export async function handle(req: Request) {
         ).run(id, name, email);
       } else {
         const employee = db
-          .query("SELECT id,password FROM users WHERE id=? AND role='employee'")
+          .query(
+            "SELECT id,password,deactivated_at FROM users WHERE id=? AND role='employee'",
+          )
           .get(String(b.id || "")) as any;
         if (!employee) return json({ error: "Employee not found." }, 404);
+        if (employee.deactivated_at != null)
+          return json(
+            {
+              error:
+                "Restore this employee before creating an activation link.",
+            },
+            409,
+          );
         if (employee.password)
           return json({ error: "This account is already active." }, 409);
         id = employee.id;
@@ -314,7 +383,7 @@ export async function handle(req: Request) {
       const token = randomBytes(32).toString("base64url"),
         expires = Date.now() + 7 * 86400000;
       db.query(
-        "UPDATE users SET invite_hash=?,invite_expires=? WHERE id=? AND password IS NULL",
+        "UPDATE users SET invite_hash=?,invite_expires=? WHERE id=? AND password IS NULL AND deactivated_at IS NULL",
       ).run(hash(token), expires, id);
       return json({
         ok: true,
@@ -355,7 +424,7 @@ export async function handle(req: Request) {
       const staff = admin
         ? db
             .query(
-              "SELECT id,name,email,password IS NOT NULL AS active FROM users WHERE role='employee' ORDER BY name",
+              "SELECT id,name,email,password IS NOT NULL AS active,deactivated_at FROM users WHERE role='employee' ORDER BY name",
             )
             .all()
         : [];

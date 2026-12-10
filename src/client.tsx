@@ -74,6 +74,7 @@ function App() {
     [staffName, setStaffName] = useState(""),
     [staffEmail, setStaffEmail] = useState(""),
     [invite, setInvite] = useState("");
+  const [showFormer, setShowFormer] = useState(false);
   useEffect(() => {
     function readActivationLink() {
       const value = new URLSearchParams(location.hash.slice(1)).get("activate");
@@ -209,6 +210,40 @@ function App() {
       setBusy(false);
     }
   }
+  async function changeStaff(
+    id: string,
+    name: string,
+    action: "deactivate" | "restore",
+  ) {
+    if (
+      action === "deactivate" &&
+      !window.confirm(
+        `Remove ${name} from the current team? They will be signed out and unable to sign in. Their attendance history will be kept. You can restore the account later.`,
+      )
+    )
+      return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setInvite("");
+    try {
+      const result = await api<{ message: string }>("/api/team", {
+        action,
+        id,
+      });
+      await refresh();
+      setNotice(result.message);
+    } catch (e) {
+      await refresh();
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const currentStaff =
+    data?.staff.filter((s) => s.deactivated_at == null) || [];
+  const formerStaff = data?.staff.filter((s) => s.deactivated_at != null) || [];
+  const displayedStaff = showFormer ? formerStaff : currentStaff;
   const rows = (data?.rows || []).filter(
     (row) =>
       (tab !== "today" || row.date === date) &&
@@ -497,15 +532,19 @@ function App() {
                     <div>
                       <h2>Your Mansora team</h2>
                       <p>
-                        {data.staff.length} employee
-                        {data.staff.length !== 1 ? "s" : ""} ·{" "}
-                        {data.staff.filter((s) => s.active).length} active
+                        {currentStaff.length} current employee
+                        {currentStaff.length !== 1 ? "s" : ""} ·{" "}
+                        {currentStaff.filter((s) => s.active).length} activated
                         accounts
                       </p>
                     </div>
                     <button
                       className="primary"
-                      onClick={() => setAdding(!adding)}
+                      disabled={busy}
+                      onClick={() => {
+                        setAdding(!adding);
+                        setShowFormer(false);
+                      }}
                     >
                       <Plus size={16} />
                       {adding ? "Cancel" : "Add employee"}
@@ -576,8 +615,28 @@ function App() {
                       </button>
                     </div>
                   )}
+                  <div
+                    className="team-filter"
+                    role="group"
+                    aria-label="Employee list"
+                  >
+                    <button
+                      className="secondary"
+                      aria-pressed={!showFormer}
+                      onClick={() => setShowFormer(false)}
+                    >
+                      Current employees ({currentStaff.length})
+                    </button>
+                    <button
+                      className="secondary"
+                      aria-pressed={showFormer}
+                      onClick={() => setShowFormer(true)}
+                    >
+                      Former employees ({formerStaff.length})
+                    </button>
+                  </div>
                   <div className="team-list">
-                    {data.staff.map((staff) => (
+                    {displayedStaff.map((staff) => (
                       <div className="team-item" key={staff.id}>
                         <div className="avatar">{initials(staff.name)}</div>
                         <div className="staff-name">
@@ -589,15 +648,22 @@ function App() {
                           <strong>{staff.email}</strong>
                           <span
                             className={
-                              "badge " + (staff.active ? "ontime" : "late")
+                              "badge " +
+                              (staff.deactivated_at != null
+                                ? "removed"
+                                : staff.active
+                                  ? "ontime"
+                                  : "late")
                             }
                           >
-                            {staff.active
-                              ? "Account activated"
-                              : "Awaiting activation"}
+                            {staff.deactivated_at != null
+                              ? "Access removed"
+                              : staff.active
+                                ? "Account activated"
+                                : "Awaiting activation"}
                           </span>
                         </div>
-                        {!staff.active && (
+                        {!staff.active && staff.deactivated_at == null && (
                           <button
                             className="secondary"
                             disabled={busy}
@@ -608,15 +674,38 @@ function App() {
                             New activation link
                           </button>
                         )}
+                        <button
+                          className="secondary"
+                          disabled={busy}
+                          aria-label={`${staff.deactivated_at != null ? "Restore" : "Remove"} ${staff.name}`}
+                          onClick={() =>
+                            void changeStaff(
+                              staff.id,
+                              staff.name,
+                              staff.deactivated_at != null
+                                ? "restore"
+                                : "deactivate",
+                            )
+                          }
+                        >
+                          {staff.deactivated_at != null
+                            ? "Restore employee"
+                            : "Remove employee"}
+                        </button>
                       </div>
                     ))}
-                    {!data.staff.length && (
+                    {!displayedStaff.length && (
                       <div className="empty">
                         <Users />
-                        <h3>Your team starts here</h3>
+                        <h3>
+                          {showFormer
+                            ? "No former employees"
+                            : "Your team starts here"}
+                        </h3>
                         <p>
-                          Add an employee to create their personal activation
-                          link.
+                          {showFormer
+                            ? "Removed employees will appear here. Their attendance history stays available."
+                            : "Add an employee to create their personal activation link."}
                         </p>
                       </div>
                     )}
@@ -625,7 +714,9 @@ function App() {
                     <ShieldCheck size={18} />
                     <p>
                       Employees see their own records. Only the team lead can
-                      see everyone’s attendance and create employee accounts.
+                      see everyone’s attendance, add employees and remove
+                      access. Removing an employee keeps their attendance
+                      history.
                     </p>
                   </div>
                 </section>
